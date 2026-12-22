@@ -80,6 +80,10 @@ elif kind == "mut_csv_bom":
             break
     assert replaced
     txt = "".join(lines)
+elif kind == "mut_csv_race_amt":
+    old = '                r["amount_cents"],'
+    assert old in txt
+    txt = txt.replace(old, '                (0 if r["workspace_id"] == "WS-RACE-5K" else r["amount_cents"]),', 1)
 open(fp, "w").write(txt)
 PYEOF
   if cmp -s "$REF/backend/app.py" "$mdir/backend/app.py"; then
@@ -111,10 +115,11 @@ console.log(`MUTANT ISOLATION OK (${exp}): total=8 results=8 unique=8 passed=7 f
 ' "$TMP_BASE/$name.json" "$expected_fail"
 }
 
-echo "[3/5] Verifying 3 isolated single-check mutants..."
+echo "[3/5] Verifying 4 isolated single-check mutants (incl. same-row-count RACE amount spoof)..."
 run_mutant "mut_race" "V-03"
 run_mutant "mut_idem" "V-04"
 run_mutant "mut_csv_bom" "V-06"
+run_mutant "mut_csv_race_amt" "V-06"
 
 echo "[4/5] Verifying distinct valid implementation (optimistic CAS + 201 status)..."
 ALT="$TMP_BASE/alt_valid"

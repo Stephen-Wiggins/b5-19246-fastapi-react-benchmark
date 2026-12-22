@@ -180,32 +180,55 @@ try {
   } catch {}
   record("V-05", v05, "SQLite WAL persistence across SIGTERM restart");
 
-  // V-06: patch invariant + CSV UTF-8 BOM row-by-row ledger reconciliation
+  // V-06: patch invariant + CSV UTF-8 BOM strict 6-column full-row & multiplicity reconciliation
   let v06 = false;
   try {
+    const parseCsvLine = (line) => {
+      const cols = [];
+      let cur = "";
+      let inQ = false;
+      for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (inQ) {
+          if (ch === '"' && line[i + 1] === '"') { cur += '"'; i++; }
+          else if (ch === '"') inQ = false;
+          else cur += ch;
+        } else {
+          if (ch === '"') inQ = true;
+          else if (ch === ",") { cols.push(cur); cur = ""; }
+          else cur += ch;
+        }
+      }
+      cols.push(cur);
+      return cols;
+    };
     const badPatch = await fetch(`${apiBase}/api/v1/workspaces/WS-CORE-101`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ cap_cents: 1000 }),
     });
-    const lCore = await fetch(`${apiBase}/api/v1/workspaces/WS-CORE-101/ledger`).then((r) => r.json());
-    const lRace = await fetch(`${apiBase}/api/v1/workspaces/WS-RACE-5K/ledger`).then((r) => r.json());
-    const lPers = await fetch(`${apiBase}/api/v1/workspaces/WS-PERSIST-5/ledger`).then((r) => r.json());
-    const expectedRows = [...(lCore.entries || []), ...(lRace.entries || []), ...(lPers.entries || [])];
+    const wsAll = await fetch(`${apiBase}/api/v1/workspaces`).then((r) => r.json());
+    const expectedRows = [];
+    for (const w of (wsAll.workspaces || [])) {
+      const lg = await fetch(`${apiBase}/api/v1/workspaces/${encodeURIComponent(w.id)}/ledger`).then((r) => r.json());
+      for (const e of (lg.entries || [])) expectedRows.push(e);
+    }
+    const expectedSorted = expectedRows
+      .map((e) => JSON.stringify([e.workspace_id, e.key_label, String(e.amount_cents), String(e.cap_cents), e.status, e.created_at]))
+      .sort();
     const csvResp = await fetch(`${apiBase}/api/v1/ledger/export.csv`);
     const buf = Buffer.from(await csvResp.arrayBuffer());
     const hasBom = buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf;
     const text = buf.slice(3).toString("utf-8").trim();
     const lines = text.split(/\r?\n/);
     const hdrOk = lines[0] === "workspace_id,key_label,amount_cents,cap_cents,status,created_at";
-    const dataCols = lines.slice(1).map((ln) => ln.split(","));
-    const rowCountOk = dataCols.length === expectedRows.length && dataCols.every((c) => c.length === 6);
-    const hasCore = dataCols.some((c) => c[0] === "WS-CORE-101" && c[1] === "gpu-job" && c[2] === "2500" && c[3] === "50000" && c[4] === "CHARGED");
-    const hasPers = dataCols.some((c) => c[0] === "WS-PERSIST-5" && c[1] === "pre-sigterm" && c[2] === "1700" && c[3] === "8000" && c[4] === "CHARGED");
-    const raceCsvCnt = dataCols.filter((c) => c[0] === "WS-RACE-5K" && c[4] === "CHARGED").length;
-    v06 = badPatch.status === 409 && csvResp.status === 200 && hasBom && hdrOk && rowCountOk && hasCore && hasPers && raceCsvCnt === (lRace.entries || []).length;
+    const actualSorted = lines.slice(1).map((ln) => JSON.stringify(parseCsvLine(ln))).sort();
+    const csvExactMatch =
+      actualSorted.length === expectedSorted.length &&
+      actualSorted.every((val, i) => val === expectedSorted[i]);
+    v06 = badPatch.status === 409 && csvResp.status === 200 && hasBom && hdrOk && csvExactMatch && expectedRows.length >= 4;
   } catch {}
-  record("V-06", v06, "cap invariant + BOM CSV ledger match");
+  record("V-06", v06, "cap invariant + exact 6-col CSV multiset match");
 
   // V-07: frontend TypeScript & Vite production build
   let v07 = false;
